@@ -1,17 +1,31 @@
 #!/bin/sh
-# Prompt rápido para o keybinds. Linha vazia ou Ctrl+D fecha a janela.
-set -f
-KB="$HOME/.local/bin/keybinds"
+# Prompt interativo para o keybinds.
+# Linha vazia, Ctrl+D ou Ctrl+C fecham; no pager, `q` volta ao prompt.
 
+set -u
+
+PATH="$HOME/.local/bin:$PATH"
+KB=${KEYBINDS:-keybinds}
+
+command -v "$KB" >/dev/null 2>&1 || {
+    printf 'keybinds-popup: %s não encontrado no PATH\n' "$KB" >&2
+    exit 127
+}
+
+trap 'exit 0' INT
+
+msg=
 while :; do
-    printf '\033[2J\033[H'
+    tput clear
+    [ -z "$msg" ] || printf '%s\n\n' "$msg"
     printf 'atalhos > '
-    IFS= read -r q || exit 0
-    [ -n "$q" ] || exit 0
+    IFS= read -r query || exit 0
+    [ -n "$query" ] || exit 0
 
-    # Tenta como seção(ões) (macos, kitty, "tmux emacs"); senão, busca por termo.
-    out=$("$KB" --color=always --no-pager $q 2>/dev/null) ||
-        out=$("$KB" --color=always -s "$q" 2>&1)
-
-    printf '%s\n' "$out" | less -R   # q volta ao prompt
+    if out=$("$KB" --color=always --no-pager --query "$query" 2>&1); then
+        msg=
+        printf '%s\n' "$out" | less -R
+    else
+        msg=$out
+    fi
 done

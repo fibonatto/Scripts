@@ -1,26 +1,38 @@
-#!/bin/zsh
+#!/bin/sh
+# Open or create a tmux session named after a project directory.
 
-session="${PWD:t}"
+set -eu
 
-if tmux has-session -t "$session" 2>/dev/null; then
-    if [[ -n "$TMUX" ]]; then
-        tmux switch-client -t "$session"
+PROG=${0##*/}
+
+die() {
+    printf '%s: %s\n' "$PROG" "$*" >&2
+    exit 1
+}
+
+enter_session() {
+    if [ -n "${TMUX:-}" ]; then
+        tmux switch-client -t "=$1"
     else
-        tmux attach-session -t "$session"
+        tmux attach-session -t "=$1"
     fi
-    exit 0
+}
+
+[ $# -le 1 ] || { printf 'usage: %s [directory]\n' "$PROG" >&2; exit 2; }
+
+dir=${1:-$PWD}
+[ -d "$dir" ] || die "not a directory: $dir"
+dir=$(cd -- "$dir" && pwd)
+
+name=$(printf '%s' "${dir##*/}" | tr '.:' '__')
+: "${name:=root}"
+
+if ! tmux has-session -t "=$name" 2>/dev/null; then
+    editor=$(tmux new-session -d -s "$name" -c "$dir" -P -F '#{pane_id}')
+    side=$(tmux split-window -h -t "$editor" -c "$dir" -P -F '#{pane_id}')
+    tmux split-window -v -t "$side" -c "$dir"
+    tmux send-keys -t "$editor" 'nvim .' Enter
+    tmux select-pane -t "$editor"
 fi
 
-tmux new-session -d -s "$session" -c "$PWD"
-
-tmux split-window -h -t "$session" -c "$PWD"
-tmux split-window -v -t "$session" -c "$PWD"
-
-tmux select-pane -t "$session" -L
-tmux send-keys -t "$session" 'nvim .' Enter
-
-if [[ -n "$TMUX" ]]; then
-    tmux switch-client -t "$session"
-else
-    tmux attach-session -t "$session"
-fi
+enter_session "$name"

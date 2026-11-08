@@ -392,7 +392,7 @@ Exemplos:
 EOF
 }
 
-resolve() { # normaliza um nome de seção em $RESOLVED
+normalize() { # normaliza um nome de seção em $RESOLVED; falha se desconhecido
     _a=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
     case $_a in
         skhd | yabai | mac) _a=macos ;;
@@ -401,8 +401,24 @@ resolve() { # normaliza um nome de seção em $RESOLVED
     esac
     case " all $SECTION_IDS " in
         *" $_a "*) RESOLVED=$_a ;;
-        *) die "seção desconhecida: $1 (disponíveis: $SECTION_IDS)" ;;
+        *) return 1 ;;
     esac
+}
+
+resolve() {
+    normalize "$1" || die "seção desconhecida: $1 (disponíveis: $SECTION_IDS)"
+}
+
+smart_sections() { # sucesso se todas as palavras de $1 forem seções
+    _acc=
+    set -f
+    for _w in $1; do
+        normalize "$_w" || { set +f; return 1; }
+        _acc="$_acc $RESOLVED"
+    done
+    set +f
+    [ -n "$_acc" ] || return 1
+    sections="$sections$_acc"
 }
 
 setup_style() {
@@ -468,6 +484,12 @@ main() {
             -h | --help) usage; exit 0 ;;
             -V | --version) printf '%s %s\n' "$PROG" "$VERSION"; exit 0 ;;
             -l | --list) mode=list ;;
+	    -q | --query)
+                [ $# -ge 2 ] || die "$1 requer um texto"
+                smart=$2
+                shift
+                ;;
+            --query=*) smart=${1#*=} ;;
             -f | --flat) mode=flat ;;
             -i | --interactive) mode=interactive ;;
             -s | --search)
@@ -486,6 +508,9 @@ main() {
         shift
     done
     for a in "$@"; do resolve "$a"; sections="$sections $RESOLVED"; done
+    if [ -n "$smart" ] && ! smart_sections "$smart"; then
+        query=$smart
+    fi
 
     case " $sections " in *" all "*) sections= ;; esac
     [ -n "$sections" ] || sections=$SECTION_IDS
