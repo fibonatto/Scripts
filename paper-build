@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+ROOT="$(pwd)"
+SCRIPT="$HOME/.emacs.d/lisp/paper-build.el"
+
+if [[ ! -f "$SCRIPT" ]]; then
+    printf 'Build script not found: %s\n' "$SCRIPT" >&2
+    exit 1
+fi
+
+exec emacs --batch \
+    --load "$SCRIPT" \
+    --eval "(let ((paper-build-root \"$ROOT\")) (paper-build-run))"

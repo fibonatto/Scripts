@@ -1,0 +1,211 @@
+
+#!/usr/bin/env bash
+
+set -u
+
+if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
+    echo "Usage: lean-context DIRECTORY" >&2
+    exit 1
+fi
+
+target="$(cd "$1" && pwd)"
+root="$target"
+
+while [ "$root" != "/" ]; do
+    if [ -f "$root/lakefile.lean" ] || [ -f "$root/lakefile.toml" ]; then
+        break
+    fi
+    root="$(dirname "$root")"
+done
+
+if [ ! -f "$root/lakefile.lean" ] && [ ! -f "$root/lakefile.toml" ]; then
+    root="$target"
+    use_lake=0
+else
+    use_lake=1
+fi
+
+failed=0
+
+while IFS= read -r file; do
+    dir="$(dirname "$file")"
+    tmp="$(mktemp "$dir/.lean-context.XXXXXX.lean")" || exit 1
+
+    echo
+    echo "============================================================"
+    echo "FILE: $file"
+    echo "============================================================"
+
+    {
+        printf "import Lean\n"
+        cat "$file"
+
+        cat <<'LEAN'
+
+open Lean Elab Command Meta
+
+run_cmd do
+  let isInternal (name : Name) : Bool := Id.run do
+    let s := name.toString
+    let last := (s.splitOn ".").getLast!
+    return last ∈ [
+      "rec", "casesOn", "recOn", "brecOn", "binductionOn",
+      "below", "ibelow", "noConfusion", "noConfusionType",
+      "ctorIdx", "ctorElim", "ctorElimType", "elim",
+      "inj", "injEq", "sizeOf_spec", "_f", "_unsafe_rec", "_sunfold"
+    ] ||
+    last.startsWith "match_" ||
+    last.startsWith "eq_" ||
+    last.startsWith "proof_" ||
+    s.contains ".brecOn." ||
+    s.contains ".below." ||
+    s.contains ".ibelow." ||
+    s.contains "._"
+
+  let unfoldProps (propDefs : NameSet) (e : Expr) : CoreM Expr := do
+    let env ← getEnv
+    Core.transform e fun sub => do
+      match sub with
+      | .const n lvls =>
+        if propDefs.contains n then
+          if let some ci := env.find? n then
+            if let some val := ci.value? then
+              return .visit (val.instantiateLevelParams ci.levelParams lvls)
+        return .continue
+      | _ => return .continue
+
+  let renderDecl (header : String) (fmt : Format) (maxW : Nat := 60) : MessageData :=
+    let single := fmt.pretty (width := maxW) (indent := 2) (column := header.length + 1)
+    if single.contains '\n' || header.length + 1 + single.length > maxW then
+      let multi := fmt.pretty (width := maxW) (indent := 2) (column := 2)
+      MessageData.ofFormat (Format.text s!"{header}\n  {multi}")
+    else
+      MessageData.ofFormat (Format.text s!"{header} {single}")
+
+  let env ← getEnv
+
+  let mut modules : Array (String × Array ConstantInfo) := #[]
+
+  for h : i in [:env.header.moduleData.size] do
+    let moduleName := env.header.modules[i]!.module
+    let constants := env.header.moduleData[i]!.constants
+    modules := modules.push (moduleName.toString, constants)
+
+  let localInfos ← liftIO <| env.getLocalConstantInfos
+    (skipTheoremSubDecls := true)
+
+  let localConstants := localInfos.map (·.toConstantInfo)
+  modules := modules.push ("CURRENT FILE", localConstants)
+
+  let allConstants := modules.foldl
+    (fun acc (_, constants) => acc ++ constants)
+    (#[] : Array ConstantInfo)
+
+  let mut propDefs : NameSet := {}
+
+  for ci in allConstants do
+    unless isInternal ci.name do
+      if let .defnInfo val := ci then
+        if val.type == Expr.sort Level.zero && val.safety != .partial then
+          propDefs := propDefs.insert ci.name
+
+  let reportModule (title : String) (constants : Array ConstantInfo) :
+      CommandElabM Unit := do
+
+    let mut thms : Array MessageData := #[]
+    let mut openGoals : Array MessageData := #[]
+    let mut ctors : Array MessageData := #[]
+    let mut defs : Array MessageData := #[]
+    let mut axioms : Array MessageData := #[]
+
+    for ci in constants do
+      unless isInternal ci.name do
+        match ci with
+        | .thmInfo val =>
+          let msg ← liftTermElabM do
+            let ty ← Core.betaReduce (← unfoldProps propDefs val.type)
+            let fmt ← ppExpr ty
+            let header :=
+              if val.value.hasSorry then
+                s!"sorry {ci.name} :"
+              else
+                s!"theorem {ci.name} :"
+            pure (renderDecl header fmt)
+
+          if val.value.hasSorry then
+            openGoals := openGoals.push msg
+          else
+            thms := thms.push msg
+
+        | .ctorInfo val =>
+          let msg ← liftTermElabM do
+            let ty ← Core.betaReduce (← unfoldProps propDefs val.type)
+            pure (renderDecl s!"ctor {ci.name} :" (← ppExpr ty))
+          ctors := ctors.push msg
+
+        | .defnInfo val =>
+          unless propDefs.contains ci.name do
+            let last := (ci.name.toString.splitOn ".").getLast!
+            unless last.endsWith "Aux" || last.endsWith "_aux" do
+              let msg ← liftTermElabM do
+                pure (renderDecl s!"def {ci.name} :" (← ppExpr val.type))
+              defs := defs.push msg
+
+        | .axiomInfo val =>
+          let msg ← liftTermElabM do
+            let ty ← Core.betaReduce (← unfoldProps propDefs val.type)
+            pure (renderDecl s!"axiom {ci.name} :" (← ppExpr ty))
+          axioms := axioms.push msg
+
+        | .opaqueInfo val =>
+          let msg ← liftTermElabM do
+            let ty ← Core.betaReduce (← unfoldProps propDefs val.type)
+            pure (renderDecl s!"opaque {ci.name} :" (← ppExpr ty))
+          axioms := axioms.push msg
+
+        | _ => pure ()
+
+    let logSection (title : String) (items : Array MessageData) :
+        CommandElabM Unit := do
+      unless items.isEmpty do
+        logInfo m!"── {title} ──\n{MessageData.joinSep items.toList m!"\n"}"
+
+    logInfo m!"\n========== MODULE: {title} =========="
+
+    logSection "THEOREMS" thms
+    logSection "CONSTRUCTORS" ctors
+    logSection "OPEN GOALS (sorry)" openGoals
+    logSection "AXIOMS / OPAQUE" axioms
+    logSection "DEFINITIONS" defs
+
+  for (moduleName, constants) in modules do
+    reportModule moduleName constants
+
+  let activeVars ← runTermElabM fun xs => do
+    let mut vars : Array MessageData := #[]
+    for x in xs do
+      vars := vars.push m!"variable {← ppExpr x} : {← ppExpr (← inferType x)}"
+    pure vars
+
+  unless activeVars.isEmpty do
+    logInfo m!"── ACTIVE VARIABLES ──\n{MessageData.joinSep activeVars.toList m!"\n"}"
+
+LEAN
+    } > "$tmp"
+
+    if [ "$use_lake" -eq 1 ]; then
+        (cd "$root" && lake env lean "$tmp")
+    else
+        (cd "$root" && lean "$tmp")
+    fi
+
+    status=$?
+    rm -f "$tmp"
+
+    if [ "$status" -ne 0 ]; then
+        failed=1
+    fi
+
+done < <(find "$target" -type f -name '*.lean')
+
+exit "$failed"
