@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+
+set -uo pipefail
+
+DIR="${1:-.}"
+
+if [[ ! -d "$DIR" ]]; then
+    echo "Error: directory not found: $DIR" >&2
+    exit 1
+fi
+
+find "$DIR" -mindepth 1 -maxdepth 1 -type d -print0 |
+while IFS= read -r -d '' repo; do
+    if [[ -e "$repo/.git" ]]; then
+        printf '\n=== %s ===\n' "$(basename "$repo")"
+
+        if ! git -C "$repo" pull --ff-only; then
+            printf 'FAILED: %s\n' "$repo" >&2
+        fi
+    fi
+done

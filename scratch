@@ -1,0 +1,20 @@
+#!/bin/sh
+# ~/.local/bin/scratch  (chmod +x)
+# Scratchpad: cria / mostra / esconde um kitty com a sessão tmux "scratch".
+
+export PATH="/opt/homebrew/bin:$PATH"
+KITTY=/Applications/kitty.app/Contents/MacOS/kitty
+
+read -r id mini focus <<EOT
+$(yabai -m query --windows | jq -r 'map(select(.title == "scratch"))[0] // empty | "\(.id) \(."is-minimized") \(."has-focus")"')
+EOT
+
+if [ -z "$id" ]; then
+    exec "$KITTY" --title scratch -o confirm_os_window_close=0 /opt/homebrew/bin/tmux new-session -A -s scratch
+elif [ "$mini" = true ]; then
+    yabai -m window "$id" --deminimize && yabai -m window --focus "$id"
+elif [ "$focus" = true ]; then
+    yabai -m window "$id" --minimize
+else
+    yabai -m window --focus "$id"
+fi
